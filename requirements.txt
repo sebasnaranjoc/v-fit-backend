@@ -1,0 +1,21 @@
+# === Dependencias del proyecto ===
+# Instálalas con:  pip install -r requirements.txt
+
+fastapi==0.115.6          # El framework web: crea la API y la documentación automática
+uvicorn[standard]==0.34.0 # El servidor que "corre" FastAPI (ASGI)
+sqlalchemy==2.0.36        # ORM: traduce clases de Python <-> tablas de PostgreSQL
+psycopg2-binary==2.9.10   # Driver que permite a Python hablar con PostgreSQL
+pydantic-settings==2.7.1  # Lee la configuración (usuario/clave de BD) desde el archivo .env
+email-validator==2.2.0    # Valida que los correos de los clientes tengan formato correcto
+openpyxl==3.1.5           # Lee archivos Excel (.xlsx) para la importación de compras
+python-multipart==0.0.20  # Permite recibir archivos subidos (multipart/form-data) en FastAPI
+reportlab==5.0.1          # Genera el PDF de la factura (sin dependencias del sistema)
+bcrypt==5.0.0             # Cifra las contraseñas (hash). Se usa directo, sin passlib:
+                          # passlib 1.7.4 lleva años sin mantenimiento y rompe con bcrypt >= 4.1
+PyJWT==2.14.0             # Firma y valida los tokens JWT del login
+tzdata==2026.3            # Base de datos de zonas horarias. Hace falta en Windows:
+                          # a diferencia de Linux, no trae la base IANA del sistema
+                          # y sin esto ZoneInfo("America/Bogota") no existe.
+
+# El envío de correo usa smtplib y email.message, que vienen con Python:
+# no hace falta instalar nada más.
