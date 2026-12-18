@@ -234,11 +234,13 @@ class DetalleVenta(Base):
 #   ConceptoGasto  -> el catálogo (Arriendo, Sueldo, Ahorros, Gastos extra...)
 #   Cierre         -> una semana o un mes, abierto (editable) o cerrado
 #   GastoCierre    -> cada valor pagado dentro de un cierre
+# Y, desde la migración 09:
+#   CierreEvento   -> quién guardó, cerró o reabrió cada cierre
 
 
 class ConceptoGasto(Base):
     """
-    Algo que se paga cada semana o cada mes. Lo administra el dueño.
+    Algo que se paga cada día, cada semana o cada mes. Lo administra el dueño.
 
     'es_ahorro' separa el ahorro de los gastos: la plata ahorrada sigue
     siendo del negocio, así que no se resta como si se hubiera gastado sino
@@ -251,7 +253,7 @@ class ConceptoGasto(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     nombre: Mapped[str] = mapped_column(String(80), nullable=False)
-    # 'semanal' o 'mensual' (ver PERIODICIDADES en schemas.py).
+    # 'diario', 'semanal' o 'mensual' (ver PERIODICIDADES en schemas.py).
     periodicidad: Mapped[str] = mapped_column(String(10), nullable=False)
     es_ahorro: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     recurrente: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -261,7 +263,7 @@ class ConceptoGasto(Base):
 
 class Cierre(Base):
     """
-    El cierre de una semana (lunes a domingo) o de un mes calendario.
+    El cierre de un día, de una semana (lunes a domingo) o de un mes.
 
     Mientras está 'abierto' las ventas del periodo se calculan en vivo. Al
     cerrarlo se copian a ventas_total / costo_ventas / n_ventas, para que el
@@ -287,6 +289,12 @@ class Cierre(Base):
     gastos: Mapped[list["GastoCierre"]] = relationship(
         back_populates="cierre", cascade="all, delete-orphan"
     )
+    # El rastro de quién guardó, cerró o reabrió (migración 09). Solo crece.
+    eventos: Mapped[list["CierreEvento"]] = relationship(
+        back_populates="cierre",
+        cascade="all, delete-orphan",
+        order_by="CierreEvento.id",
+    )
 
 
 class GastoCierre(Base):
@@ -301,6 +309,46 @@ class GastoCierre(Base):
     )
     descripcion: Mapped[str | None] = mapped_column(String(200), nullable=True)
     monto: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    # Cómo estaba clasificado el concepto AL CERRAR (migración 09). Mientras el
+    # periodo está abierto vale None y manda concepto.es_ahorro; al cerrar se
+    # copia aquí, para que reclasificar un concepto después no reescriba la
+    # utilidad de los cierres ya entregados.
+    es_ahorro: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     cierre: Mapped["Cierre"] = relationship(back_populates="gastos")
     concepto: Mapped["ConceptoGasto"] = relationship()
+
+
+class CierreEvento(Base):
+    """
+    Un movimiento de un cierre: quién lo guardó, cerró o reabrió, y cuándo.
+
+    Es un registro de auditoría: la aplicación solo le agrega filas. Guarda el
+    nombre del usuario tal como era ese día y no depende de que el usuario
+    siga existiendo (si se borra, usuario_id pasa a NULL y el nombre queda).
+
+    Los importes son el resultado del periodo con ese movimiento. En
+    'reabierto' son los de justo ANTES de reabrir: lo que dejó de estar fijo.
+    """
+
+    __tablename__ = "cierre_evento"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cierre_id: Mapped[int] = mapped_column(
+        ForeignKey("cierre.id", ondelete="CASCADE"), nullable=False
+    )
+    # Uno de ACCIONES_CIERRE (ver schemas.py). La base lo hace cumplir con un CHECK.
+    accion: Mapped[str] = mapped_column(String(12), nullable=False)
+    fecha: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    usuario_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuario.id", ondelete="SET NULL"), nullable=True
+    )
+    usuario_nombre: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    ventas_total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    gastos: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    ahorro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    disponible: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+
+    cierre: Mapped["Cierre"] = relationship(back_populates="eventos")

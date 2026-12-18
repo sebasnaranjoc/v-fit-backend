@@ -79,7 +79,9 @@ v-fit-backend/
 │   ├── importer.py      # Carga masiva de ventas desde el Excel de registro
 │   ├── seguridad.py     # Contraseñas, tokens JWT y dependencias de permisos
 │   ├── fechas.py        # Rangos de fecha (el "hoy" de los empleados)
-│   ├── cuentas.py       # Cierre semanal y mensual (gastos, ahorro, lo que queda)
+│   ├── cuentas.py       # Cierre diario, semanal y mensual (gastos, ahorro, lo que queda)
+│   ├── limite_login.py  # Freno a los intentos de adivinar contraseñas
+│   ├── datos_prueba.py  # Datos de PRUEBA para desarrollo (python -m app.datos_prueba)
 │   ├── crear_admin.py   # Crea el primer administrador (python -m app.crear_admin)
 │   ├── factura.py       # Genera el PDF de la factura (reportlab)
 │   ├── mailer.py        # Envío por correo (listo, apagado hasta configurar SMTP)
@@ -152,7 +154,7 @@ directamente desde el navegador, sin instalar nada más.
 | Ventas           | `GET` `POST` + `PATCH /{id}/estado` + `POST /importar` (Excel)  |
 | Facturas         | `GET /ventas/{id}/factura` (PDF) · `POST /ventas/{id}/factura/enviar` |
 | Reportes         | `GET /reportes/dashboard` · `GET /reportes/resumen`             |
-| Cuentas          | `GET` `PUT /cuentas/{semanal\|mensual}?fecha=` + `POST .../cerrar` · `.../reabrir` · `GET .../historial` · CRUD `/cuentas/conceptos` (solo admin) |
+| Cuentas          | `GET` `PUT /cuentas/{diario\|semanal\|mensual}?fecha=` + `POST .../cerrar` · `.../reabrir` · `GET .../historial` · CRUD `/cuentas/conceptos` (solo admin) |
 | Sesión           | `POST /auth/login` · `GET /auth/yo` · `POST /auth/cambiar-password` |
 | Usuarios         | `GET` `POST` `PUT` `DELETE` + `PATCH /{id}/password`  (solo admin) |
 
@@ -239,17 +241,30 @@ El rol viaja dentro del token solo para que el dashboard pinte el menú. Las
 decisiones de permiso usan el rol que está en la **base de datos**; si no,
 degradar a un administrador no tendría efecto hasta que caducara su token.
 
+**Intentos de login.** Tras 5 contraseñas equivocadas seguidas para un mismo
+correo desde una misma IP (o 30 desde una IP contra cualquier correo), el
+login responde **429** durante 15 minutos. El contador vive en la memoria del
+proceso (`app/limite_login.py`): se reinicia con el servidor y no se comparte
+entre varios procesos. Detrás de un proxy hay que arrancar uvicorn con
+`--proxy-headers` para que vea la IP real de cada persona.
+
+**Zona horaria.** Cada conexión a PostgreSQL abre con `timezone =
+ZONA_HORARIA` (`app/database.py`), así que las fechas que escribe `NOW()` son
+las de Colombia aunque el servidor de base de datos esté en UTC.
+
 `SECRET_KEY` no tiene valor por defecto a propósito: si falta en el `.env`, la
 aplicación no arranca. Un default sería peor que nada, porque alguien
 desplegaría con él y cualquiera podría firmarse un token de administrador.
 
-### Cuentas (cierre semanal y mensual)
+### Cuentas (cierre diario, semanal y mensual)
 
 Responde lo que las ventas solas no dicen: después de pagar arriendo, sueldos y
-demás, **¿cuánto quedó?** Requiere la migración 07:
+demás, **¿cuánto quedó?** Requiere las migraciones 07, 09 y 10:
 
 ```powershell
 psql -U postgres -d "v-fit" -f "../Base de datos/migracion 07 - cuentas.sql"
+psql -U postgres -d "v-fit" -f "../Base de datos/migracion 09 - cuentas auditoria.sql"
+psql -U postgres -d "v-fit" -f "../Base de datos/migracion 10 - cierre diario.sql"
 ```
 
 Cada cierre se lee de arriba abajo:
@@ -264,20 +279,58 @@ Cada cierre se lee de arriba abajo:
 = Te queda libre
 ```
 
-- **Semana = lunes a domingo.** Sus gastos se descuentan de la ganancia de esa
-  semana.
+Los tres cierres son la misma hoja, y cada uno suma al de abajo:
+**día → semana → mes**.
+
+- **Día.** Sus ventas y lo que se pagó ese día (un domicilio, un gasto que no
+  estaba previsto). Se puede cerrar desde ese mismo día, al terminar la
+  jornada.
+- **Semana = lunes a domingo = la suma de sus 7 días.** Lo que se cargó cada
+  día ya cuenta en ella; encima tiene sus propias casillas para lo que se paga
+  una vez a la semana.
+- **El cierre diario es opcional.** Al cerrar la semana, los días que no se
+  hayan cerrado se cierran solos, cada uno con la foto de sus ventas: una
+  semana cerrada es exactamente la suma de sus días cerrados, y si después se
+  cancela una venta se sabe de qué día era.
+- **Un día no se edita ni se reabre si su semana está cerrada**: sus gastos ya
+  están sumados en ella. Primero se reabre la semana (y reabrir una semana no
+  reabre sus días).
 - **Mes = la suma de sus semanas**: las que *terminan* (su domingo) en ese mes.
   Octubre de 2026 va del lunes 28 sep al domingo 25 oct. Así el mes siempre
   cuadra con sus semanas. Encima de eso tiene sus propias casillas para lo que
   se paga una vez al mes.
 - **Los conceptos son configurables** (`concepto_gasto`): semana y mes traen
-  Arriendo, Sueldo, Ahorros y Gastos extra.
+  Arriendo, Sueldo, Ahorros y Gastos extra; el día trae Domicilios, Gastos
+  extra y Ahorros. Un concepto es de un solo tipo de cierre.
   Los marcados como `recurrente` se sugieren con el valor del periodo anterior.
 - **Abierto → cerrado.** Abierto se edita y las ventas se calculan en vivo. Al
   cerrar se guarda una foto de las ventas: si después se cancela una venta, el
   cierre no cambia, pero la API lo avisa con `ventas_cambiaron`.
 - **Para que cuadre:** un mes solo se cierra con todas sus semanas cerradas, y
   una semana no se reabre si su mes está cerrado.
+- **Una consulta, pocas lecturas.** Para armar un periodo, `app/cuentas.py` lee
+  de una vez las ventas por día y todos los cierres del rango (`_Libro`) y suma
+  en memoria: el detalle de un mes son unas 10 consultas, no una por día.
+- **Una semana se cierra desde su domingo**, no antes: a media semana le faltan
+  ventas por entrar, y lo que entrara después quedaba fuera de la semana y del
+  mes. A un periodo que todavía no empieza no se le cargan valores.
+- **Cerrado es cerrado.** Además de la foto de las ventas, cada línea guarda si
+  contaba como gasto o como ahorro al cerrar (`gasto_cierre.es_ahorro`).
+  Reclasificar un concepto después no cambia la utilidad de lo ya cerrado.
+- **El mes también avisa.** `ventas_cambiaron` del mes se compara contra las
+  ventas reales de sus semanas, y cada semana de la tabla trae su propio aviso
+  para saber cuál hay que reabrir.
+- **Los totales son de lo guardado.** Los valores sugeridos del periodo
+  anterior aparecen en las casillas, pero no cuentan en `totales` hasta que se
+  guardan.
+- **Queda rastro.** Cada guardado, cierre y reapertura se anota en
+  `cierre_evento` con quién lo hizo, cuándo y cómo quedó el resultado; en una
+  reapertura, lo que decía el cierre antes de reabrirlo. La aplicación solo
+  agrega filas a ese registro, y borrar a un usuario no borra sus movimientos.
+- **De a uno.** Guardar, cerrar y reabrir toman un candado de PostgreSQL
+  (`pg_advisory_xact_lock`): dos administradores a la vez no pueden dejar un
+  mes cerrado con una semana abierta.
+- `?fecha=` se acepta desde el 01/01/2000 hasta un año después de hoy.
 
 ### Sobre las ventas
 

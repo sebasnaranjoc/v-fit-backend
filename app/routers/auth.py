@@ -6,11 +6,11 @@ por definición, porque es donde se consigue el token. Los otros dos exigen
 sesión, cada uno por su cuenta.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
-from app import crud, models, schemas, seguridad
+from app import crud, limite_login, models, schemas, seguridad
 from app.database import get_db
 
 router = APIRouter(prefix="/auth", tags=["Autenticación"])
@@ -18,6 +18,7 @@ router = APIRouter(prefix="/auth", tags=["Autenticación"])
 
 @router.post("/login", response_model=schemas.Token)
 def login(
+    request: Request,
     formulario: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
@@ -28,9 +29,27 @@ def login(
     'username' y 'password': así lo fija el estándar OAuth2, y es lo que hace
     que el botón "Authorize" de /docs funcione sin configurar nada. Aquí
     'username' es en realidad el correo.
+
+    Tras varios intentos fallidos seguidos responde 429 durante un rato (ver
+    app/limite_login.py), acierte o no la contraseña: si no, el freno no
+    serviría de nada contra quien está probando claves.
     """
+    ip = request.client.host if request.client else "desconocida"
+    espera = limite_login.segundos_de_espera(ip, formulario.username)
+    if espera:
+        minutos = -(-espera // 60)   # redondeo hacia arriba
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "Demasiados intentos fallidos. Espera "
+                f"{minutos} minuto{'s' if minutos != 1 else ''} y vuelve a intentarlo."
+            ),
+            headers={"Retry-After": str(espera)},
+        )
+
     usuario = crud.autenticar(db, formulario.username, formulario.password)
     if usuario is None:
+        limite_login.registrar_fallo(ip, formulario.username)
         # El mismo mensaje si el correo no existe o si la clave es incorrecta:
         # decir cuál de los dos falló revelaría qué correos están registrados.
         raise HTTPException(
@@ -38,6 +57,8 @@ def login(
             detail="Correo o contraseña incorrectos.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # La contraseña era la correcta: se borra la cuenta de fallos.
+    limite_login.registrar_acierto(ip, formulario.username)
     if not usuario.activo:
         # Aquí sí se es explícito: ya demostró que la contraseña es suya, y
         # necesita saber por qué no entra para poder pedir que lo reactiven.

@@ -1,5 +1,5 @@
 """
-Endpoints de Cuentas: cierre semanal, cierre mensual y su catálogo de conceptos.
+Endpoints de Cuentas: cierre diario, semanal y mensual, y su catálogo de conceptos.
 
 Toda la lógica (periodos, sugerencias, reglas de cierre) está en
 app/cuentas.py; aquí solo se traducen sus errores a HTTP:
@@ -7,18 +7,27 @@ app/cuentas.py; aquí solo se traducen sus errores a HTTP:
   OperacionNoPermitida  -> 409 (el estado del cierre no lo permite)
 
 Los periodos se piden con CUALQUIER día que caiga dentro: ?fecha=2026-10-29
-devuelve la semana del lunes 26 al domingo 1. Sin fecha, el periodo de hoy.
+devuelve ese día, la semana del lunes 26 al domingo 1 o el mes de octubre,
+según la periodicidad de la ruta. Sin fecha, el periodo de hoy.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import crud, cuentas, fechas, schemas, seguridad
+from app import crud, cuentas, fechas, models, schemas, seguridad
 from app.database import get_db
 
+# Desde cuándo se aceptan periodos. El negocio no tiene cuentas anteriores, y
+# sin un piso (y un techo: ver _dia) una fecha como 9999-12-31 desbordaba las
+# cuentas de fechas y respondía un error 500.
+FECHA_MINIMA = date(2000, 1, 1)
+
 # Arriendo, sueldos y lo que le queda al dueño: nada de esto es del mostrador.
+# Los endpoints que ESCRIBEN piden además el usuario (la misma dependencia;
+# FastAPI la resuelve una sola vez por petición) para anotar quién fue.
 router = APIRouter(
     prefix="/cuentas",
     tags=["Cuentas"],
@@ -26,16 +35,46 @@ router = APIRouter(
 )
 
 
-def _ejecutar(db: Session, operacion, *args):
+def _dia(fecha: date | None = None) -> date:
+    """
+    El día que identifica el periodo pedido (?fecha=...); sin fecha, hoy.
+
+    Se usa como dependencia en todos los endpoints de cierres, así el rango
+    permitido se valida en un solo sitio.
+    """
+    hoy = fechas.hoy()
+    if fecha is None:
+        return hoy
+    if fecha < FECHA_MINIMA or fecha > hoy + timedelta(days=366):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"La fecha debe estar entre el {FECHA_MINIMA:%d/%m/%Y} y un año "
+                "después de hoy."
+            ),
+        )
+    return fecha
+
+
+def _ejecutar(db: Session, operacion, *args, **kwargs):
     """Corre una operación de app/cuentas.py convirtiendo sus errores en HTTP."""
     try:
-        return operacion(db, *args)
+        return operacion(db, *args, **kwargs)
     except cuentas.OperacionNoPermitida as error:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(error))
     except ValueError as error:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(error))
+    except IntegrityError:
+        # No debería pasar (las operaciones que escriben van de a una, ver
+        # cuentas._candado), pero si la base rechaza el cambio es preferible
+        # un mensaje que se entienda a un error 500.
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Este periodo cambió mientras lo guardabas. Recarga la página e inténtalo otra vez.",
+        )
 
 
 # ---------------------------- Conceptos -----------------------------
@@ -111,7 +150,7 @@ def historial(
 @router.get("/{periodicidad}", response_model=schemas.CierreDetalle)
 def obtener_cierre(
     periodicidad: schemas.Periodicidad,
-    fecha: date | None = None,
+    dia: date = Depends(_dia),
     db: Session = Depends(get_db),
 ):
     """
@@ -120,36 +159,39 @@ def obtener_cierre(
     Siempre responde, aunque no se haya guardado nada: en ese caso llega con
     estado 'sin_registrar' y con los valores del periodo anterior sugeridos.
     """
-    return cuentas.detalle(db, periodicidad, fecha or fechas.hoy())
+    return cuentas.detalle(db, periodicidad, dia)
 
 
 @router.put("/{periodicidad}", response_model=schemas.CierreDetalle)
 def guardar_cierre(
     periodicidad: schemas.Periodicidad,
     data: schemas.CierreGuardar,
-    fecha: date | None = None,
+    dia: date = Depends(_dia),
     db: Session = Depends(get_db),
+    usuario: models.Usuario = Depends(seguridad.solo_admin),
 ):
     """Guarda los valores como borrador: el periodo sigue abierto."""
-    return _ejecutar(db, cuentas.guardar, periodicidad, fecha or fechas.hoy(), data)
+    return _ejecutar(db, cuentas.guardar, periodicidad, dia, data, usuario=usuario)
 
 
 @router.post("/{periodicidad}/cerrar", response_model=schemas.CierreDetalle)
 def cerrar_cierre(
     periodicidad: schemas.Periodicidad,
     data: schemas.CierreGuardar,
-    fecha: date | None = None,
+    dia: date = Depends(_dia),
     db: Session = Depends(get_db),
+    usuario: models.Usuario = Depends(seguridad.solo_admin),
 ):
     """Guarda lo que hay en pantalla y cierra el periodo en un solo paso."""
-    return _ejecutar(db, cuentas.cerrar, periodicidad, fecha or fechas.hoy(), data)
+    return _ejecutar(db, cuentas.cerrar, periodicidad, dia, data, usuario=usuario)
 
 
 @router.post("/{periodicidad}/reabrir", response_model=schemas.CierreDetalle)
 def reabrir_cierre(
     periodicidad: schemas.Periodicidad,
-    fecha: date | None = None,
+    dia: date = Depends(_dia),
     db: Session = Depends(get_db),
+    usuario: models.Usuario = Depends(seguridad.solo_admin),
 ):
     """Vuelve a abrir un cierre para corregirlo."""
-    return _ejecutar(db, cuentas.reabrir, periodicidad, fecha or fechas.hoy())
+    return _ejecutar(db, cuentas.reabrir, periodicidad, dia, usuario=usuario)

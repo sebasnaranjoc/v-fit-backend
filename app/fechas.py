@@ -16,10 +16,17 @@ registra una venta y acto seguido deja de verla.
 
 Por eso `hoy()` usa ZONA_HORARIA del .env y no `date.today()` a secas: así el
 "hoy" del negocio es siempre el de Colombia, corra la aplicación donde corra.
-Lo que sigue sin poder controlarse desde aquí es en qué zona esté el servidor
-de PostgreSQL; comprobarlo con:
+
+El otro lado, el NOW() de PostgreSQL, se fija en app/database.py: cada
+conexión de la aplicación abre con `timezone = ZONA_HORARIA`, así que lo que
+se guarda es la hora de Colombia aunque el servidor de base de datos esté en
+UTC. Los dos relojes salen de la misma variable del .env. Para comprobarlo
+desde la aplicación (no desde psql, que abre con la zona del servidor):
 
     SELECT now(), current_setting('TimeZone');
+
+Ojo con lo que eso NO cubre: una fila insertada a mano desde psql o pgAdmin
+sí queda con la hora de la zona de esa sesión.
 
 Lo correcto de verdad sería TIMESTAMPTZ en venta.fecha, pero esa migración
 toca reportes, importador, factura y frontend. Queda anotado como deuda.

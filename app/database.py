@@ -18,7 +18,18 @@ from app.config import settings
 
 # 1) EL ENGINE: es la conexión física con PostgreSQL.
 #    Usa la DATABASE_URL del .env para saber a dónde conectarse.
-engine = create_engine(settings.DATABASE_URL, echo=settings.DEBUG)
+#
+#    'options' fija la zona horaria de CADA conexión a la del negocio. Importa
+#    porque las fechas (venta.fecha, cierre.cerrado_en...) son TIMESTAMP sin
+#    zona y las escribe el NOW() de PostgreSQL: lo que queda guardado es la
+#    hora de la zona de la sesión. Sin esto, en un servidor en UTC una venta
+#    de las 8 de la noche en Colombia quedaba con fecha del día siguiente, y
+#    la del domingo por la noche caía en la semana (y a veces el mes) que no era.
+engine = create_engine(
+    settings.DATABASE_URL,
+    echo=settings.DEBUG,
+    connect_args={"options": f"-c timezone={settings.ZONA_HORARIA}"},
+)
 #    echo=True hace que SQLAlchemy imprima en consola el SQL que ejecuta
 #    (muy útil para aprender y ver qué está pasando por debajo).
 

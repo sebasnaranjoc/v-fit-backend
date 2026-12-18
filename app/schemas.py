@@ -396,7 +396,8 @@ class ResumenDashboard(BaseModel):
 
 
 # ------------------------------- Cuentas ------------------------------
-# Cierre semanal y mensual (ver app/cuentas.py y la migración 07).
+# Cierre diario, semanal y mensual (ver app/cuentas.py y las migraciones 07,
+# 09 y 10). El día suma en su semana y la semana en su mes.
 #
 # Cómo se lee un cierre, de arriba abajo:
 #   Ventas
@@ -406,14 +407,21 @@ class ResumenDashboard(BaseModel):
 #   = Utilidad
 #   - Ahorros (no es un gasto: es plata del negocio que se aparta)
 #   = Disponible (lo que queda libre)
-PERIODICIDADES = ("semanal", "mensual")
-Periodicidad = Literal["semanal", "mensual"]
+PERIODICIDADES = ("diario", "semanal", "mensual")
+Periodicidad = Literal["diario", "semanal", "mensual"]
 
 ESTADO_ABIERTO = "abierto"
 ESTADO_CERRADO = "cerrado"
 # Un periodo del que todavía no se ha guardado nada no tiene fila en la
 # base; la API lo devuelve igual, con este estado, para poder llenarlo.
 ESTADO_SIN_REGISTRAR = "sin_registrar"
+
+# Lo que queda anotado en el registro de movimientos de un cierre. Es la
+# ÚNICA lista: la usan app/cuentas.py y el CHECK de la migración 09.
+ACCION_GUARDADO = "guardado"
+ACCION_CERRADO = "cerrado"
+ACCION_REABIERTO = "reabierto"
+ACCIONES_CIERRE = (ACCION_GUARDADO, ACCION_CERRADO, ACCION_REABIERTO)
 
 
 class ConceptoGastoBase(BaseModel):
@@ -431,7 +439,7 @@ class ConceptoGastoCreate(ConceptoGastoBase):
 
 class ConceptoGastoUpdate(BaseModel):
     # La periodicidad no se cambia: un concepto semanal con historial no
-    # puede pasar a ser mensual sin descuadrar los cierres viejos.
+    # puede pasar a ser mensual (ni diario) sin descuadrar los cierres viejos.
     nombre: str | None = Field(None, min_length=1, max_length=80)
     es_ahorro: bool | None = None
     recurrente: bool | None = None
@@ -456,8 +464,10 @@ class LineaGastoIn(BaseModel):
 class CierreGuardar(BaseModel):
     """Lo que manda la pantalla al guardar (o al cerrar) un periodo."""
 
-    lineas: list[LineaGastoIn] = []
-    notas: str | None = None
+    # Con tope: un cierre real tiene una o dos decenas de líneas. Sin él, una
+    # sola petición podía pedir que se guardaran millones de filas.
+    lineas: list[LineaGastoIn] = Field(default_factory=list, max_length=200)
+    notas: str | None = Field(None, max_length=2000)
 
 
 class LineaGasto(BaseModel):
@@ -493,21 +503,47 @@ class TotalesCierre(BaseModel):
     disponible: Decimal      # utilidad - ahorro
 
 
-class SemanaDelMes(BaseModel):
-    """Una semana dentro del cierre mensual."""
+class ParteDelCierre(BaseModel):
+    """
+    Un periodo dentro del que lo contiene: una semana dentro del cierre
+    mensual, o un día dentro del cierre semanal.
+    """
 
     fecha_inicio: date
     fecha_fin: date
     estado: str
+    n_ventas: int = 0
     ingresos: Decimal
     ganancia_bruta: Decimal
+    # Lo propio y lo de adentro: los gastos de una semana incluyen los que se
+    # cargaron en cada uno de sus días.
     gastos: Decimal
     ahorro: Decimal
     disponible: Decimal
+    # Está cerrado y sus ventas ya no coinciden con su foto: es el que hay que
+    # reabrir si el periodo que lo contiene avisa que sus ventas cambiaron.
+    ventas_cambiaron: bool = False
 
 
-class GastoSemanalDelMes(BaseModel):
-    """Lo que sumaron las semanas del mes en un concepto semanal."""
+class CierreEvento(BaseModel):
+    """Un movimiento del cierre: quién hizo qué, cuándo y cómo quedó."""
+
+    accion: str                         # uno de ACCIONES_CIERRE
+    fecha: datetime
+    # None en los cierres anteriores al registro, o cargados por un script.
+    usuario_nombre: str | None = None
+    ventas_total: Decimal | None = None
+    gastos: Decimal | None = None
+    ahorro: Decimal | None = None
+    disponible: Decimal | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class GastoDePartes(BaseModel):
+    """
+    Lo que sumaron las partes de un cierre en uno de SUS conceptos: las
+    semanas del mes en un concepto semanal, o los días en un concepto diario.
+    """
 
     concepto_id: int
     nombre: str
@@ -527,23 +563,37 @@ class CierreDetalle(BaseModel):
     cerrado_en: datetime | None
     es_actual: bool                 # el periodo contiene el día de hoy
     terminado: bool                 # las ventas del periodo ya están completas
-    # De qué días salen las ventas. En la semana, sus 7 días; en el mes, del
-    # lunes de su primera semana al domingo de la última.
+    # De qué días salen las ventas. En el día, ese día; en la semana, sus 7
+    # días; en el mes, del lunes de su primera semana al domingo de la última.
     ventas_desde: date
     ventas_hasta: date
     ventas: VentasPeriodo
     # Solo en un cierre cerrado: las ventas en vivo ya no coinciden con la
     # foto guardada (se canceló o se registró una venta después de cerrar).
+    # En el mes se compara contra las ventas reales de sus semanas, no contra
+    # las fotos de esas semanas: si no, el mes nunca se enteraría.
     ventas_cambiaron: bool = False
     grupos: list[GrupoGasto]
-    # Solo en el mensual: las semanas que cuentan en el mes y su suma.
-    semanas: list[SemanaDelMes] = []
-    gastos_semanales: list[GastoSemanalDelMes] = []
+    # Solo en el mensual: las semanas que cuentan en el mes, y lo que sumaron
+    # por concepto semanal.
+    semanas: list[ParteDelCierre] = []
+    gastos_semanales: list[GastoDePartes] = []
+    # Solo en el semanal: sus 7 días.
+    dias: list[ParteDelCierre] = []
+    # En el semanal y en el mensual: lo que se cargó día por día dentro del
+    # periodo, sumado por concepto diario.
+    gastos_diarios: list[GastoDePartes] = []
     totales: TotalesCierre
     # Motivo por el que no se puede cerrar todavía (None = se puede).
     bloqueo_cierre: str | None = None
     # Motivo por el que no se puede reabrir (None = se puede).
     bloqueo_reapertura: str | None = None
+    # Motivo por el que no se le pueden cargar valores a un periodo ABIERTO:
+    # todavía no empieza, o es un día de una semana que ya se cerró. Un
+    # periodo cerrado no lo usa: que no se edita ya lo dice su estado.
+    bloqueo_edicion: str | None = None
+    # Los últimos movimientos, del más reciente al más viejo.
+    eventos: list[CierreEvento] = []
 
 
 class CierreResumen(BaseModel):
