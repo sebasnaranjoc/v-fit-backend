@@ -110,7 +110,7 @@ def autenticar(db: Session, email: str, password: str) -> models.Usuario | None:
 
 # ============================ CATEGORÍAS =============================
 def get_categorias(db: Session) -> list[models.Categoria]:
-    return db.query(models.Categoria).all()
+    return db.query(models.Categoria).order_by(models.Categoria.id).all()
 
 
 def get_categoria(db: Session, categoria_id: int) -> models.Categoria | None:
@@ -184,7 +184,7 @@ def delete_producto(db: Session, producto: models.Producto) -> None:
 
 # ============================= CLIENTES ============================
 def get_clientes(db: Session) -> list[models.Cliente]:
-    return db.query(models.Cliente).all()
+    return db.query(models.Cliente).order_by(models.Cliente.id).all()
 
 
 def get_cliente(db: Session, cliente_id: int) -> models.Cliente | None:
@@ -263,7 +263,7 @@ def delete_proveedor(db: Session, proveedor: models.Proveedor) -> None:
 
 # ========================= MÉTODOS DE PAGO =========================
 def get_metodos_pago(db: Session) -> list[models.MetodoPago]:
-    return db.query(models.MetodoPago).all()
+    return db.query(models.MetodoPago).order_by(models.MetodoPago.id).all()
 
 
 def get_metodo_pago(db: Session, metodo_id: int) -> models.MetodoPago | None:
