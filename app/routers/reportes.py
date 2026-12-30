@@ -123,14 +123,17 @@ def _top_productos(db: Session, cond: list, limite: int) -> list[schemas.FilaAgr
     ]
 
 
-@router.get("/resumen", response_model=schemas.ResumenReporte)
+@router.get(
+    "/resumen",
+    response_model=schemas.ResumenReporte,
+    dependencies=[Depends(seguridad.solo_admin)],
+)
 def resumen(
     db: Session = Depends(get_db),
     desde: date | None = None,
     hasta: date | None = None,
     metodo_pago_id: list[int] = Query(default=[]),
     cliente_id: int | None = None,
-    usuario: models.Usuario = Depends(seguridad.usuario_actual),
 ):
     """
     KPIs y desgloses de la pantalla de Reportes, ya filtrados y agregados.
@@ -138,14 +141,9 @@ def resumen(
     Ejemplo:
       /reportes/resumen?desde=2026-01-01&hasta=2026-01-31&metodo_pago_id=1&metodo_pago_id=3
 
-    Un EMPLEADO ve solo el día de hoy y sin costos ni ganancias: le sirve para
-    cuadrar su caja, no para conocer el margen del negocio. El rango que pida
-    en el query string se ignora a propósito.
+    Solo para administradores: un EMPLEADO recibe 403. Lo que él puede ver del
+    día de hoy está en /reportes/dashboard.
     """
-    ver_costos = seguridad.es_admin(usuario)
-    if not ver_costos:
-        desde = hasta = fechas.hoy()
-
     cond = _condiciones(desde, hasta, metodo_pago_id, cliente_id)
 
     # --- KPIs a nivel de venta (contar ventas sin multiplicar por sus líneas) ---
@@ -261,21 +259,17 @@ def resumen(
 
     return schemas.ResumenReporte(
         ingresos=ingresos,
-        costos=costos if ver_costos else None,
-        ganancia=ganancia if ver_costos else None,
-        margen=(
-            (float(ganancia / ingresos * 100) if ingresos else 0.0)
-            if ver_costos
-            else None
-        ),
+        costos=costos,
+        ganancia=ganancia,
+        margen=float(ganancia / ingresos * 100) if ingresos else 0.0,
         n_ventas=n_ventas or 0,
         unidades=unidades or 0,
         ticket_promedio=(
             (ingresos / n_ventas).quantize(DOS_DECIMALES) if n_ventas else CERO
         ),
-        por_metodo=por_metodo if ver_costos else _sin_ganancia(por_metodo),
-        por_categoria=por_categoria if ver_costos else _sin_ganancia(por_categoria),
-        top_productos=top if ver_costos else _sin_ganancia(top),
+        por_metodo=por_metodo,
+        por_categoria=por_categoria,
+        top_productos=top,
     )
 
 
@@ -360,6 +354,7 @@ def dashboard(
     ]
 
     # --- Últimas ventas (con el nombre del cliente ya resuelto por el JOIN) ---
+    # LEFT JOIN: con uno normal, las ventas sin cliente no saldrían.
     filas_ultimas = (
         db.query(
             models.Venta.id,
@@ -368,7 +363,7 @@ def dashboard(
             models.Venta.estado,
             models.Cliente.nombre,
         )
-        .join(models.Cliente, models.Venta.cliente_id == models.Cliente.id)
+        .outerjoin(models.Cliente, models.Venta.cliente_id == models.Cliente.id)
         .filter(*limite_dia)
         .order_by(desc(models.Venta.id))
         .limit(5)

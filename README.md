@@ -11,7 +11,7 @@ Tú ya modelaste el negocio con tablas relacionadas: `categoria`, `producto`,
 (`FOREIGN KEY`). Ese diseño es exactamente para lo que sirve una **base de datos
 relacional**, y PostgreSQL es de las mejores. Las razones concretas:
 
-1. **Tus datos tienen relaciones claras.** Una venta pertenece a un cliente; un
+1. **Tus datos tienen relaciones claras.** Una venta puede tener un cliente; un
    detalle pertenece a una venta y a un producto. PostgreSQL entiende esas
    relaciones y las hace cumplir: no te dejará crear una venta de un cliente que
    no existe. Eso es la **integridad referencial**, y te ahorra bugs y datos basura.
@@ -218,7 +218,8 @@ healthcheck. Hay dos roles:
 | Categorías / métodos de pago | Todo | Solo lectura |
 | Clientes | Todo | Lectura + crear (para poder facturar a alguien nuevo) |
 | Proveedores / Usuarios | Todo | Sin acceso |
-| Reportes | Completo | Solo hoy, **sin costos ni ganancias** |
+| Dashboard (inicio) | Completo | Solo hoy, **sin ganancias** |
+| Reportes | Completo | Sin acceso |
 
 **Primer arranque:**
 
@@ -362,7 +363,8 @@ factura **V-FIT-000029**. Si algún día necesitas un consecutivo aparte
 (resolución DIAN, rangos autorizados, varias sucursales), ese es el momento de
 crear una tabla `factura` con su propia numeración.
 
-La factura incluye los datos de tu negocio, el cliente, las líneas de producto,
+La factura incluye los datos de tu negocio, el cliente (o "Consumidor final" si
+la venta no tiene; ver migración 11), las líneas de producto,
 el total y el desglose de **todas** las formas de pago. Una venta cancelada
 sale marcada como ANULADA. Rellena los datos del emisor en el `.env`
 (`EMPRESA_NOMBRE`, `EMPRESA_NIT`, `EMPRESA_DIRECCION`…); los que dejes vacíos

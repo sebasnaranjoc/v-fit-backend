@@ -144,7 +144,15 @@ def delete_categoria(db: Session, categoria: models.Categoria) -> None:
 # ============================= PRODUCTOS ============================
 def get_productos(db: Session, skip: int = 0, limit: int = 100) -> list[models.Producto]:
     # skip/limit => paginación: no traer 10.000 productos de una sola vez.
-    return db.query(models.Producto).offset(skip).limit(limit).all()
+    # El orden fijo es obligatorio al paginar: sin él, Postgres puede repetir
+    # un producto en dos páginas y saltarse otro.
+    return (
+        db.query(models.Producto)
+        .order_by(models.Producto.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
 def get_producto(db: Session, producto_id: int) -> models.Producto | None:
@@ -550,15 +558,20 @@ def update_estado_venta(db: Session, venta: models.Venta, estado: str) -> models
 
 def datos_para_factura(
     db: Session, venta: models.Venta
-) -> tuple[models.Cliente, dict[int, str], dict[int, str]]:
+) -> tuple[models.Cliente | None, dict[int, str], dict[int, str]]:
     """
     Trae de una vez todo lo que la factura necesita además de la venta:
-    el cliente y los nombres de los productos y métodos que aparecen en ella.
+    el cliente (None si se vendió sin cliente) y los nombres de los productos
+    y métodos que aparecen en ella.
 
     Se resuelve con dos consultas (una por tabla) en vez de una por línea, que
     es el clásico problema N+1: con 10 productos serían 10 viajes a la base.
     """
-    cliente = db.get(models.Cliente, venta.cliente_id)
+    cliente = (
+        db.get(models.Cliente, venta.cliente_id)
+        if venta.cliente_id is not None
+        else None
+    )
 
     ids_producto = {linea.producto_id for linea in venta.detalles}
     nombres_producto = (

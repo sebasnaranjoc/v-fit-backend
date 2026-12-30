@@ -266,7 +266,8 @@ class DescuentoCreate(BaseModel):
 
 
 class VentaCreate(BaseModel):
-    cliente_id: int
+    # Opcional: sin él queda como venta de mostrador.
+    cliente_id: int | None = None
     # Una venta se crea con su lista de productos (líneas de detalle)...
     detalles: list[DetalleVentaCreate] = Field(..., min_length=1)
     # ...y con las formas en que se pagó. Normalmente una, pero pueden ser
@@ -288,7 +289,7 @@ class Venta(BaseModel):
     fecha: datetime
     total: Decimal
     estado: str
-    cliente_id: int
+    cliente_id: int | None
     detalles: list[DetalleVenta]
     pagos: list[PagoVenta]
     # 'total' es lo que pagó el cliente, ya con el descuento restado.
@@ -345,14 +346,12 @@ class FilaAgrupada(BaseModel):
 
 
 class ResumenReporte(BaseModel):
-    """Respuesta de GET /reportes/resumen (la pantalla de Reportes)."""
+    """Respuesta de GET /reportes/resumen (la pantalla de Reportes, solo ADMIN)."""
 
     ingresos: Decimal
-    # Los tres llegan en null para un EMPLEADO: ve cuánto entró hoy, no cuánto
-    # se gana. El recorte lo decide el backend, no la pantalla.
-    costos: Decimal | None
-    ganancia: Decimal | None
-    margen: float | None          # porcentaje: ganancia / ingresos * 100
+    costos: Decimal
+    ganancia: Decimal
+    margen: float                 # porcentaje: ganancia / ingresos * 100
     n_ventas: int
     unidades: int
     ticket_promedio: Decimal
@@ -379,7 +378,7 @@ class VentaReciente(BaseModel):
     fecha: datetime
     total: Decimal
     estado: str
-    cliente_nombre: str
+    cliente_nombre: str | None  # None = venta sin cliente
 
 
 class ResumenDashboard(BaseModel):

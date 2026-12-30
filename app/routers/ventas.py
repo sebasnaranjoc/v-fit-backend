@@ -95,8 +95,13 @@ def crear_venta(
     El total lo calcula el servidor con los precios actuales; las formas de
     pago que mandes deben sumar exactamente ese total (pueden ser varias:
     parte en efectivo y parte por Nequi, por ejemplo).
+
+    El cliente es opcional; si viene, tiene que existir.
     """
-    if crud.get_cliente(db, data.cliente_id) is None:
+    if (
+        data.cliente_id is not None
+        and crud.get_cliente(db, data.cliente_id) is None
+    ):
         raise HTTPException(status_code=400, detail="El cliente indicado no existe")
     try:
         return _a_schema(crud.create_venta(db, data), seguridad.es_admin(usuario))
@@ -184,12 +189,6 @@ def _pdf_de_la_venta(
     venta = _venta_visible(db, venta_id, usuario)
 
     cliente, nombres_producto, nombres_metodo = crud.datos_para_factura(db, venta)
-    if cliente is None:
-        raise HTTPException(
-            status_code=409,
-            detail="La venta no tiene un cliente válido; no se puede facturar.",
-        )
-
     pdf = factura.generar_pdf(venta, cliente, nombres_producto, nombres_metodo)
     return venta, pdf
 
@@ -245,6 +244,11 @@ def enviar_factura_por_correo(
     """
     venta, pdf = _pdf_de_la_venta(db, venta_id, usuario)
     cliente, _, _ = crud.datos_para_factura(db, venta)
+    if cliente is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Esta venta no tiene cliente, así que no hay a qué correo enviarla.",
+        )
 
     listo, motivo = mailer.esta_configurado()
     if not listo:

@@ -164,7 +164,8 @@ class Venta(Base):
     total: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     # Uno de ESTADOS_VENTA (ver schemas.py). La base lo hace cumplir con un CHECK.
     estado: Mapped[str] = mapped_column(String(20), nullable=False, default="pendiente")
-    cliente_id: Mapped[int] = mapped_column(ForeignKey("cliente.id"), nullable=False)
+    # NULL = venta de mostrador, sin cliente (migración 11).
+    cliente_id: Mapped[int | None] = mapped_column(ForeignKey("cliente.id"))
     # Descuento aplicado (migración 08). 'total' ya viene con él restado: es
     # lo que pagó el cliente. El subtotal de lista es total + descuento.
     descuento: Mapped[Decimal] = mapped_column(
@@ -174,7 +175,7 @@ class Venta(Base):
     descuento_porcentaje: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     descuento_motivo: Mapped[str | None] = mapped_column(String(150))
 
-    cliente: Mapped["Cliente"] = relationship(back_populates="ventas")
+    cliente: Mapped["Cliente | None"] = relationship(back_populates="ventas")
     # Las formas de pago viven en su propia tabla: una venta puede pagarse
     # con varias (parte en efectivo, parte por Nequi). Ver migración 04.
     pagos: Mapped[list["PagoVenta"]] = relationship(

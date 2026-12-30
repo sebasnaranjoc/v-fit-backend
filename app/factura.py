@@ -135,12 +135,14 @@ def _datos_empresa(est: dict) -> list:
 
 def generar_pdf(
     venta: models.Venta,
-    cliente: models.Cliente,
+    cliente: models.Cliente | None,
     nombres_producto: dict[int, str],
     nombres_metodo: dict[int, str],
 ) -> bytes:
     """
     Arma el PDF de la factura y devuelve sus bytes.
+
+    Sin cliente, la factura sale a nombre de "Consumidor final".
 
     Los nombres de producto y método llegan resueltos en diccionarios para no
     disparar una consulta por cada línea (el clásico problema N+1).
@@ -212,9 +214,12 @@ def generar_pdf(
         historia.append(Spacer(1, 12))
 
     # ------------------------------- Cliente ------------------------------
-    datos_cliente = [f"<b>{cliente.nombre}</b>", cliente.email]
-    if cliente.telefono:
-        datos_cliente.append(f"Tel. {cliente.telefono}")
+    if cliente is None:
+        datos_cliente = ["<b>Consumidor final</b>"]
+    else:
+        datos_cliente = [f"<b>{cliente.nombre}</b>", cliente.email]
+        if cliente.telefono:
+            datos_cliente.append(f"Tel. {cliente.telefono}")
     bloque_cliente = Table(
         [
             [Paragraph("CLIENTE", est["etiqueta"])],
